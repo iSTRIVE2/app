@@ -36,16 +36,21 @@ try{try{app=firebase.initializeApp(CFG)}catch(e){if(firebase.apps&&firebase.apps
   try{db.settings({ignoreUndefinedProperties:true,cacheSizeBytes:firebase.firestore.CACHE_SIZE_UNLIMITED,merge:true})}catch(e){console.warn('settings',e.message)}
 }catch(e){say(card('iSTRIVE could not start','<p>'+esc(e.message)+'</p>'));return}
 const persist=Promise.resolve();
-/* Sign-in lasts for the working day (Max, 12/11/2026: signing in at every reopen made every open a full cold start). The sign-in
-   is kept in this browser; twelve hours after the password was typed here, the next open asks for the password (and the texted
-   code) again. Every sign-in waits for the setting below before it starts. */
-const DAY=12*3600e3;const BOOT_V='2026-12-11-day';
-const tabOnly=(async()=>{try{await auth.setPersistence(firebase.auth.Auth.Persistence.LOCAL)}catch(e){console.warn('sign-in keeping',e)}})();
+/* Sign-in belongs to the window it was typed in (Max, 12/11/2026 4:18 PM: "every time we open a new window, or after a few hours
+   it might reset so you need to log back in"). A new window or tab asks for the password and the texted code. Reloading the page
+   you are working in keeps you signed in, unless the password was typed more than four hours ago or the page had been asleep.
+   Every sign-in waits for the setting below before it starts. */
+const HOURS=4*3600e3;const BOOT_V='2026-12-11-window';
+const tabOnly=(async()=>{try{await auth.setPersistence(firebase.auth.Auth.Persistence.SESSION)}catch(e){console.warn('sign-in keeping',e)}})();
 const BOOT1=!window.__START;const T0=window.__START||(window.__START={open:Date.now(),freeze:0,frozen:0});
 /* only the first script on the page decides whether a kept sign-in is too old (the program's own copy of this script runs later
    on the same page) */
-let mustSignIn=false;const stamp=()=>{try{localStorage.setItem('istrive.signedIn',String(Date.now()))}catch(e){}};
-if(BOOT1){try{const t=+localStorage.getItem('istrive.signedIn')||0;mustSignIn=!t||Date.now()-t>DAY}catch(e){mustSignIn=false}
+let mustSignIn=false;const stamp=()=>{try{sessionStorage.setItem('istrive.signedIn',String(Date.now()))}catch(e){}};
+/* the page says "I am open" once a minute: a reload of a page that was open a moment ago is the same sitting; a window the
+   browser brought back later (restored tabs, a tab it had put to sleep) is not */
+const alive=()=>{try{sessionStorage.setItem('istrive.alive',String(Date.now()))}catch(e){}};
+if(BOOT1){try{const nav=performance.getEntriesByType('navigation')[0];const t=+sessionStorage.getItem('istrive.signedIn')||0,a=+sessionStorage.getItem('istrive.alive')||0;
+    mustSignIn=!(nav&&nav.type==='reload'&&t&&Date.now()-t<HOURS&&a&&Date.now()-a<5*60000)}catch(e){mustSignIn=true}
   /* start-up timings and the longest stretch the page did not respond, shown on Admin for Max and Jennifer */
   try{new PerformanceObserver(l=>{for(const e of l.getEntries()){if(Date.now()-T0.open>120000)return;T0.frozen+=e.duration;if(e.duration>T0.freeze)T0.freeze=e.duration}}).observe({entryTypes:['longtask']})}catch(e){}
   /* The sign-in page is kept by browsers for ten minutes (GitHub's setting), so a new one was not seen straight away. The page
@@ -258,7 +263,7 @@ async function loadApp(u){progress('Starting iSTRIVE','Checking for the latest v
     else{const el=document.createElement('script');if(sc.module)el.type='module';el.textContent=sc.text;document.body.appendChild(el)}}}
 /* ---------- run the app ---------- */
 let started=false;
-async function start(u){if(started)return;started=true;if(!T0.signedIn)T0.signedIn=Date.now();
+async function start(u){if(started)return;started=true;if(!T0.signedIn)T0.signedIn=Date.now();if(BOOT1){alive();setInterval(alive,60000)}
   try{await persist}catch{}
   if(window.APP_LOADER){try{await loadApp(u)}catch(e){started=false;say(card('Could not load iSTRIVE',`<p>${esc(e.message||e.code||e)}</p><div class="fb-bar"><button class="fb-btn p" onclick="location.reload()">Try again</button><button class="fb-lnk" id="fbOut">Sign out</button></div>`));$('#fbOut').onclick=()=>auth.signOut().then(()=>location.reload())}return}
   progress('Starting iSTRIVE','Checking the data pack…');
@@ -278,7 +283,7 @@ async function start(u){if(started)return;started=true;if(!T0.signedIn)T0.signed
 
 /* a login with a mobile number tied to it enters a texted code after the password (set up inside iSTRIVE, "Text code at sign-in") */
 auth.onAuthStateChanged(async u=>{if(started)return;
-  if(mustSignIn){mustSignIn=false;if(u){try{await auth.signOut()}catch(e){console.warn('sign out after a day',e)}return}}   /* a sign-in older than twelve hours: asked again */
+  if(mustSignIn){mustSignIn=false;if(u){try{await auth.signOut()}catch(e){console.warn('sign out: new window',e)}return}}   /* a new window, or a sign-in older than four hours: asked again */
   if(!u){loginScreen();return}let ph='';try{ph=await smsNeeded(u)}catch(e){console.warn('text code check',e)}if(started)return;if(!auth.currentUser||auth.currentUser.uid!==u.uid)return;   /* signed out, or someone else signed in, while that was being checked */
   if(ph){smsScreen(u,ph);return}start(u)});
 })();
