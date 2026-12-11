@@ -35,7 +35,11 @@ let app,auth,db,storage;
 try{try{app=firebase.initializeApp(CFG)}catch(e){if(firebase.apps&&firebase.apps.length)app=firebase.app();else throw e}auth=firebase.auth();db=firebase.firestore();storage=firebase.storage();
   try{db.settings({ignoreUndefinedProperties:true,cacheSizeBytes:firebase.firestore.CACHE_SIZE_UNLIMITED,merge:true})}catch(e){console.warn('settings',e.message)}
 }catch(e){say(card('iSTRIVE could not start','<p>'+esc(e.message)+'</p>'));return}
-const persist=Promise.resolve();/* SDK persistence off: the page keeps its own compact cache (CACHE below) and only pulls records changed since the last visit */
+const persist=Promise.resolve();
+/* Sign-in lasts only as long as the tab (Max, 12/10/2026: "make you sign in each time you reopen the website"). Closing the tab or
+   the browser signs the person out; refreshing the page in the same tab does not. A sign-in left over from before is moved into
+   the tab it is open in, so nobody is thrown out mid-work. Every sign-in waits for this before it starts. */
+const tabOnly=(async()=>{try{await auth.setPersistence(firebase.auth.Auth.Persistence.SESSION)}catch(e){console.warn('tab-only sign-in',e)}})();/* SDK persistence off: the page keeps its own compact cache (CACHE below) and only pulls records changed since the last visit */
 /* ---------- CACHE: one JSON blob per collection in IndexedDB, with the newest 'u' seen ---------- */
 const CACHE=(()=>{let dbp=null;const open=()=>dbp||(dbp=new Promise((res,rej)=>{const q=indexedDB.open('istrive-sync',1);q.onupgradeneeded=()=>q.result.createObjectStore('cols');q.onsuccess=()=>res(q.result);q.onerror=()=>rej(q.error)}).catch(e=>{console.warn('cache',e);return null}));
   const tx=async(mode,fn)=>{const d=await open();if(!d)return null;return new Promise((res,rej)=>{const t=d.transaction('cols',mode);const st=t.objectStore('cols');const out=fn(st);t.oncomplete=()=>res(out&&out.result!==undefined?out.result:out);t.onerror=()=>rej(t.error)})};
@@ -58,7 +62,7 @@ function loginScreen(msg){
    <div class="fb-bar"><button class="fb-btn p" id="fbGo">Sign in</button><button class="fb-lnk" id="fbForgot">Forgot password</button></div>`));
   const e=$('#fbE'),p=$('#fbP'),m=$('#fbMsg');e.focus();
   const go=async()=>{m.textContent='';const em=e.value.trim().toLowerCase(),pw=p.value;if(!em||!pw){m.textContent='Enter your email and password.';return}
-    $('#fbGo').disabled=true;try{await auth.signInWithEmailAndPassword(em,pw)}catch(x){if(x&&x.code==='auth/multi-factor-auth-required'&&x.resolver){codeScreen(x.resolver);return}m.textContent=human(x);$('#fbGo').disabled=false}};
+    $('#fbGo').disabled=true;try{await tabOnly;await auth.signInWithEmailAndPassword(em,pw)}catch(x){if(x&&x.code==='auth/multi-factor-auth-required'&&x.resolver){codeScreen(x.resolver);return}m.textContent=human(x);$('#fbGo').disabled=false}};
   $('#fbGo').onclick=go;p.onkeydown=ev=>{if(ev.key==='Enter')go()};e.onkeydown=ev=>{if(ev.key==='Enter')p.focus()};
   $('#fbForgot').onclick=async()=>{const em=e.value.trim().toLowerCase();if(!em){m.textContent='Type your email first, then click Forgot password.';return}try{await auth.sendPasswordResetEmail(em);m.textContent='Sent — check your email for the reset link.'}catch(x){m.textContent=human(x)}}}
 /* second step: the six-digit code from the person's authenticator app (set up inside iSTRIVE). The authenticator part of the
@@ -99,7 +103,7 @@ function smsScreen(u,phone){const tail=String(phone).slice(-4);
   const send=async()=>{if(busy)return;busy=true;conf=null;m.textContent='';$('#fbGo').disabled=true;const host=$('#fbRc');host.innerHTML='';const box=document.createElement('div');host.appendChild(box);const v=new firebase.auth.RecaptchaVerifier(box,{size:'invisible'});
     try{/* the time of the password step, for the database rules that will check both steps */
       try{await db.doc('gate/'+u.uid).set({t:firebase.firestore.FieldValue.serverTimestamp()})}catch(e){console.warn('gate',e)}
-      conf=await auth.signInWithPhoneNumber(phone,v);if($('#fbSub'))$('#fbSub').textContent='We texted a six-digit code to your mobile ending in '+tail+'.';if($('#fbGo'))$('#fbGo').disabled=false;c.focus()}
+      await tabOnly;conf=await auth.signInWithPhoneNumber(phone,v);if($('#fbSub'))$('#fbSub').textContent='We texted a six-digit code to your mobile ending in '+tail+'.';if($('#fbGo'))$('#fbGo').disabled=false;c.focus()}
     catch(e){if($('#fbSub'))$('#fbSub').textContent='The text could not be sent.';m.textContent=smsWhy(e)}
     finally{busy=false;try{v.clear()}catch(e){}}};
   const go=async()=>{const code=c.value.replace(/\D/g,'');if(!conf){m.textContent='Wait for the text, or press Send a new code.';return}if(code.length!==6){m.textContent='Type the six digits.';return}
