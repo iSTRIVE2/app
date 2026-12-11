@@ -78,8 +78,33 @@ function codeScreen(resolver){
   const go=async()=>{const code=c.value.replace(/\D/g,'');if(code.length!==6){m.textContent='Type the six digits.';return}
     m.textContent='';$('#fbGo').disabled=true;
     try{const lib=await import(AUTH_ESM);await resolver.resolveSignIn(lib.TotpMultiFactorGenerator.assertionForSignIn(hint.uid,code))}
-    catch(x){m.textContent=human(x);if($('#fbGo'))$('#fbGo').disabled=false;c.select()}};
+    catch(x){/* the module copy of the library reports an answer it does not recognise as "no connection" and keeps the real one inside */
+      const inner=/\(auth\/([a-z0-9-]+)\)/.exec(String(x&&x.customData&&x.customData.message||''));console.warn('code step',x,x&&x.customData);
+      m.textContent=human(inner?{code:'auth/'+inner[1],message:String(x.customData.message)}:x);if($('#fbGo'))$('#fbGo').disabled=false;c.select()}};
   $('#fbGo').onclick=go;c.onkeydown=ev=>{if(ev.key==='Enter')go()};$('#fbBack').onclick=()=>loginScreen()}
+/* second step: a code texted to the mobile tied to the login. The password sign-in is replaced by a sign-in with that phone
+   (the same login), and that is the session from then on; a session that is already a phone sign-in is not asked again. */
+if(window.APP_LOADER)window.__LOADER_SMS=1;   /* tells the app that this sign-in page can ask for the texted code */
+const phoneOf=u=>{const p=(u.providerData||[]).find(x=>x&&x.providerId==='phone');return p?(p.phoneNumber||u.phoneNumber||''):''};
+async function smsNeeded(u){const ph=phoneOf(u);if(!ph)return'';const r=await u.getIdTokenResult();return r&&r.signInProvider==='phone'?'':ph}
+function smsWhy(e){const c=e&&e.code||'';return({'auth/invalid-verification-code':'That code is not right. Check the text message and try again.','auth/missing-verification-code':'Type the six-digit code.','auth/code-expired':'That code has expired. Press Send a new code.','auth/too-many-requests':'Too many tries. Wait a few minutes and try again.','auth/quota-exceeded':'Too many texts were sent. Wait a few minutes and try again.','auth/captcha-check-failed':'The security check did not pass. Press Send a new code.','auth/operation-not-allowed':'Texting is switched off in Firebase. Ask Max or Jennifer.','auth/unauthorized-domain':'This address is not on Firebase\'s list. Ask Max or Jennifer.','auth/invalid-phone-number':'The mobile number on this login is not valid. Ask Max or Jennifer to reset your sign-in.'}[c])||human(e)}
+function smsScreen(u,phone){const tail=String(phone).slice(-4);
+  say(card('Enter the code we texted you',`
+   <p class="fb-sub" id="fbSub">Sending a code to your mobile ending in ${esc(tail)}…</p>
+   <label>Code<input id="fbC" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="8" placeholder="123456" style="display:block;width:100%;box-sizing:border-box;font:inherit;font-size:20px;letter-spacing:.3em;padding:9px 10px;border:1px solid #d5dcd8;border-radius:8px;background:#fff;color:#16201d"></label>
+   <div class="fb-msg" id="fbMsg"></div>
+   <div class="fb-bar"><button class="fb-btn p" id="fbGo" disabled>Verify</button><button class="fb-lnk" id="fbAgain">Send a new code</button><button class="fb-lnk" id="fbOut">Sign out</button></div>
+   <p class="fb-sub" style="margin:12px 0 0;font-size:13px">New or lost phone? Ask Max or Jennifer to reset your sign-in.</p><div id="fbRc"></div>`));
+  const c=$('#fbC'),m=$('#fbMsg');let conf=null,busy=false;
+  const send=async()=>{if(busy)return;busy=true;conf=null;m.textContent='';$('#fbGo').disabled=true;const host=$('#fbRc');host.innerHTML='';const box=document.createElement('div');host.appendChild(box);const v=new firebase.auth.RecaptchaVerifier(box,{size:'invisible'});
+    try{/* the time of the password step, for the database rules that will check both steps */
+      try{await db.doc('gate/'+u.uid).set({t:firebase.firestore.FieldValue.serverTimestamp()})}catch(e){console.warn('gate',e)}
+      conf=await auth.signInWithPhoneNumber(phone,v);if($('#fbSub'))$('#fbSub').textContent='We texted a six-digit code to your mobile ending in '+tail+'.';if($('#fbGo'))$('#fbGo').disabled=false;c.focus()}
+    catch(e){if($('#fbSub'))$('#fbSub').textContent='The text could not be sent.';m.textContent=smsWhy(e)}
+    finally{busy=false;try{v.clear()}catch(e){}}};
+  const go=async()=>{const code=c.value.replace(/\D/g,'');if(!conf){m.textContent='Wait for the text, or press Send a new code.';return}if(code.length!==6){m.textContent='Type the six digits.';return}
+    m.textContent='';$('#fbGo').disabled=true;try{await conf.confirm(code)}catch(e){m.textContent=smsWhy(e);if($('#fbGo'))$('#fbGo').disabled=false;c.select()}};
+  $('#fbGo').onclick=go;c.onkeydown=ev=>{if(ev.key==='Enter')go()};$('#fbAgain').onclick=send;$('#fbOut').onclick=()=>auth.signOut();send()}
 function progress(title,sub){say(card(title,`<p class="fb-sub" id="fbProg">${esc(sub||'')}</p><div class="fb-track"><div class="fb-fill" id="fbFill"></div></div>`))}
 function setProg(t,f){const p=$('#fbProg');if(p)p.textContent=t;const b=$('#fbFill');if(b&&f!=null)b.style.width=Math.round(f*100)+'%'}
 
@@ -224,7 +249,9 @@ async function start(u){if(started)return;started=true;
   const s=document.createElement('script');s.textContent=src;document.body.appendChild(s);
   document.body.classList.remove('fb-gate');gate.remove()}
 
-auth.onAuthStateChanged(u=>{if(started)return;if(!u){loginScreen();return}start(u)});
+/* a login with a mobile number tied to it enters a texted code after the password (set up inside iSTRIVE, "Text code at sign-in") */
+auth.onAuthStateChanged(async u=>{if(started)return;if(!u){loginScreen();return}let ph='';try{ph=await smsNeeded(u)}catch(e){console.warn('text code check',e)}if(started)return;if(!auth.currentUser||auth.currentUser.uid!==u.uid)return;   /* signed out, or someone else signed in, while that was being checked */
+  if(ph){smsScreen(u,ph);return}start(u)});
 })();
 
 </script>
