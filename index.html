@@ -36,22 +36,24 @@ try{try{app=firebase.initializeApp(CFG)}catch(e){if(firebase.apps&&firebase.apps
   try{db.settings({ignoreUndefinedProperties:true,cacheSizeBytes:firebase.firestore.CACHE_SIZE_UNLIMITED,merge:true})}catch(e){console.warn('settings',e.message)}
 }catch(e){say(card('iSTRIVE could not start','<p>'+esc(e.message)+'</p>'));return}
 const persist=Promise.resolve();
-/* Sign-in lasts only as long as the tab (Max, 12/10/2026: "make you sign in each time you reopen the website"). Closing the tab or
-   the browser signs the person out; refreshing the page in the same tab does not. A sign-in left over from before is moved into
-   the tab it is open in, so nobody is thrown out mid-work. Every sign-in waits for this before it starts. */
-const tabOnly=(async()=>{try{await auth.setPersistence(firebase.auth.Auth.Persistence.SESSION)}catch(e){console.warn('tab-only sign-in',e)}})();
-/* The browser itself brings a tab's sign-in back when it restores the tab (reopen closed tab, "continue where you left off",
-   duplicate tab), so tab-only is not enough for "sign in each time you reopen". A page that was opened or restored, anything
-   but a refresh of a page that was running in the last ten hours, starts signed out. Only the first script on the page decides
-   (the program's own copy of this script runs later on the same page and must not sign the person out again). */
+/* Sign-in lasts for the working day (Max, 12/11/2026: signing in at every reopen made every open a full cold start). The sign-in
+   is kept in this browser; twelve hours after the password was typed here, the next open asks for the password (and the texted
+   code) again. Every sign-in waits for the setting below before it starts. */
+const DAY=12*3600e3;const BOOT_V='2026-12-11-day';
+const tabOnly=(async()=>{try{await auth.setPersistence(firebase.auth.Auth.Persistence.LOCAL)}catch(e){console.warn('sign-in keeping',e)}})();
 const BOOT1=!window.__START;const T0=window.__START||(window.__START={open:Date.now(),freeze:0,frozen:0});
-let mustSignIn=false;
-if(BOOT1){try{const nav=performance.getEntriesByType('navigation')[0];let alive=0;try{alive=+sessionStorage.getItem('istrive.alive')||0}catch(e){}
-    mustSignIn=!(nav&&nav.type==='reload'&&alive&&Date.now()-alive<36e6)}catch(e){mustSignIn=true}
+/* only the first script on the page decides whether a kept sign-in is too old (the program's own copy of this script runs later
+   on the same page) */
+let mustSignIn=false;const stamp=()=>{try{localStorage.setItem('istrive.signedIn',String(Date.now()))}catch(e){}};
+if(BOOT1){try{const t=+localStorage.getItem('istrive.signedIn')||0;mustSignIn=!t||Date.now()-t>DAY}catch(e){mustSignIn=false}
   /* start-up timings and the longest stretch the page did not respond, shown on Admin for Max and Jennifer */
-  try{new PerformanceObserver(l=>{for(const e of l.getEntries()){if(Date.now()-T0.open>120000)return;T0.frozen+=e.duration;if(e.duration>T0.freeze)T0.freeze=e.duration}}).observe({entryTypes:['longtask']})}catch(e){}}
+  try{new PerformanceObserver(l=>{for(const e of l.getEntries()){if(Date.now()-T0.open>120000)return;T0.frozen+=e.duration;if(e.duration>T0.freeze)T0.freeze=e.duration}}).observe({entryTypes:['longtask']})}catch(e){}
+  /* The sign-in page is kept by browsers for ten minutes (GitHub's setting), so a new one was not seen straight away. The page
+     asks the server for its own latest copy and, when that one is newer, loads it under a fresh address. Once per copy. */
+  if(window.APP_LOADER)(async()=>{try{const r=await fetch(location.pathname+'?fresh='+Date.now(),{cache:'no-store'});if(!r.ok)return;const m=/const BOOT_V='([^']+)'/.exec(await r.text());
+      if(m&&m[1]!==BOOT_V&&new URLSearchParams(location.search).get('v')!==m[1]&&!started)location.replace(location.pathname+'?v='+encodeURIComponent(m[1])+location.hash)}catch(e){console.warn('newer sign-in page?',e)}})()}
 else if(!T0.app)T0.app=Date.now();
-const alive=()=>{try{sessionStorage.setItem('istrive.alive',String(Date.now()))}catch(e){}};/* SDK persistence off: the page keeps its own compact cache (CACHE below) and only pulls records changed since the last visit */
+/* SDK persistence off: the page keeps its own compact cache (CACHE below) and only pulls records changed since the last visit */
 /* ---------- CACHE: one JSON blob per collection in IndexedDB, with the newest 'u' seen ---------- */
 const CACHE=(()=>{let dbp=null;const open=()=>dbp||(dbp=new Promise((res,rej)=>{const q=indexedDB.open('istrive-sync',1);q.onupgradeneeded=()=>q.result.createObjectStore('cols');q.onsuccess=()=>res(q.result);q.onerror=()=>rej(q.error)}).catch(e=>{console.warn('cache',e);return null}));
   const tx=async(mode,fn)=>{const d=await open();if(!d)return null;return new Promise((res,rej)=>{const t=d.transaction('cols',mode);const st=t.objectStore('cols');const out=fn(st);t.oncomplete=()=>res(out&&out.result!==undefined?out.result:out);t.onerror=()=>rej(t.error)})};
@@ -74,7 +76,7 @@ function loginScreen(msg){
    <div class="fb-bar"><button class="fb-btn p" id="fbGo">Sign in</button><button class="fb-lnk" id="fbForgot">Forgot password</button></div>`));
   const e=$('#fbE'),p=$('#fbP'),m=$('#fbMsg');e.focus();
   const go=async()=>{m.textContent='';const em=e.value.trim().toLowerCase(),pw=p.value;if(!em||!pw){m.textContent='Enter your email and password.';return}
-    $('#fbGo').disabled=true;const stop=waitNote(m,'Signing in…');try{await tabOnly;mustSignIn=false;await auth.signInWithEmailAndPassword(em,pw);stop('Signed in…')}catch(x){if(x&&x.code==='auth/multi-factor-auth-required'&&x.resolver){stop('');codeScreen(x.resolver);return}stop(human(x));if($('#fbGo'))$('#fbGo').disabled=false}};
+    $('#fbGo').disabled=true;const stop=waitNote(m,'Signing in…');try{await tabOnly;mustSignIn=false;await auth.signInWithEmailAndPassword(em,pw);stamp();stop('Signed in…')}catch(x){if(x&&x.code==='auth/multi-factor-auth-required'&&x.resolver){stop('');codeScreen(x.resolver);return}stop(human(x));if($('#fbGo'))$('#fbGo').disabled=false}};
   $('#fbGo').onclick=go;p.onkeydown=ev=>{if(ev.key==='Enter')go()};e.onkeydown=ev=>{if(ev.key==='Enter')p.focus()};
   $('#fbForgot').onclick=async()=>{const em=e.value.trim().toLowerCase();if(!em){m.textContent='Type your email first, then click Forgot password.';return}try{await auth.sendPasswordResetEmail(em);m.textContent='Sent — check your email for the reset link.'}catch(x){m.textContent=human(x)}}}
 /* second step: the six-digit code from the person's authenticator app (set up inside iSTRIVE). The authenticator part of the
@@ -256,7 +258,7 @@ async function loadApp(u){progress('Starting iSTRIVE','Checking for the latest v
     else{const el=document.createElement('script');if(sc.module)el.type='module';el.textContent=sc.text;document.body.appendChild(el)}}}
 /* ---------- run the app ---------- */
 let started=false;
-async function start(u){if(started)return;started=true;if(!T0.signedIn)T0.signedIn=Date.now();alive();setInterval(alive,60000);
+async function start(u){if(started)return;started=true;if(!T0.signedIn)T0.signedIn=Date.now();
   try{await persist}catch{}
   if(window.APP_LOADER){try{await loadApp(u)}catch(e){started=false;say(card('Could not load iSTRIVE',`<p>${esc(e.message||e.code||e)}</p><div class="fb-bar"><button class="fb-btn p" onclick="location.reload()">Try again</button><button class="fb-lnk" id="fbOut">Sign out</button></div>`));$('#fbOut').onclick=()=>auth.signOut().then(()=>location.reload())}return}
   progress('Starting iSTRIVE','Checking the data pack…');
@@ -276,7 +278,7 @@ async function start(u){if(started)return;started=true;if(!T0.signedIn)T0.signed
 
 /* a login with a mobile number tied to it enters a texted code after the password (set up inside iSTRIVE, "Text code at sign-in") */
 auth.onAuthStateChanged(async u=>{if(started)return;
-  if(mustSignIn){mustSignIn=false;if(u){try{await auth.signOut()}catch(e){console.warn('sign out on reopen',e)}return}}   /* a sign-in the browser brought back: not accepted */
+  if(mustSignIn){mustSignIn=false;if(u){try{await auth.signOut()}catch(e){console.warn('sign out after a day',e)}return}}   /* a sign-in older than twelve hours: asked again */
   if(!u){loginScreen();return}let ph='';try{ph=await smsNeeded(u)}catch(e){console.warn('text code check',e)}if(started)return;if(!auth.currentUser||auth.currentUser.uid!==u.uid)return;   /* signed out, or someone else signed in, while that was being checked */
   if(ph){smsScreen(u,ph);return}start(u)});
 })();
