@@ -46,7 +46,7 @@ const CACHE=(()=>{let dbp=null;const open=()=>dbp||(dbp=new Promise((res,rej)=>{
 
 function esc(v){return String(v==null?'':v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function card(title,body){return `<div class="fb-wrap"><div class="fb-card"><div class="fb-logo">iSTRIVE</div><h1>${esc(title)}</h1>${body}</div></div>`}
-function human(e){const c=e&&e.code||'';return({'auth/invalid-email':'That email address does not look right.','auth/user-not-found':'No login with that email — ask Max or Jennifer to create one.','auth/wrong-password':'Wrong password.','auth/invalid-credential':'Wrong email or password.','auth/invalid-login-credentials':'Wrong email or password.','auth/email-already-in-use':'There is already a login with that email.','auth/weak-password':'Use a longer password (8+ characters).','auth/too-many-requests':'Too many tries. Wait a few minutes and try again.','auth/network-request-failed':'No connection.'}[c])||(e&&e.message)||String(e)}
+function human(e){const c=e&&e.code||'';return({'auth/invalid-email':'That email address does not look right.','auth/user-not-found':'No login with that email — ask Max or Jennifer to create one.','auth/wrong-password':'Wrong password.','auth/invalid-credential':'Wrong email or password.','auth/invalid-login-credentials':'Wrong email or password.','auth/email-already-in-use':'There is already a login with that email.','auth/weak-password':'Use a longer password (8+ characters).','auth/too-many-requests':'Too many tries. Wait a few minutes and try again.','auth/network-request-failed':'No connection.','auth/invalid-verification-code':'That code is not right. Wait for the next code in the app and try again.','auth/missing-code':'Type the six-digit code.','auth/code-expired':'That took too long. Go back and sign in again.','auth/totp-challenge-timeout':'That took too long. Go back and sign in again.'}[c])||(e&&e.message)||String(e)}
 
 /* ---------- screens ---------- */
 function loginScreen(msg){
@@ -58,9 +58,28 @@ function loginScreen(msg){
    <div class="fb-bar"><button class="fb-btn p" id="fbGo">Sign in</button><button class="fb-lnk" id="fbForgot">Forgot password</button></div>`));
   const e=$('#fbE'),p=$('#fbP'),m=$('#fbMsg');e.focus();
   const go=async()=>{m.textContent='';const em=e.value.trim().toLowerCase(),pw=p.value;if(!em||!pw){m.textContent='Enter your email and password.';return}
-    $('#fbGo').disabled=true;try{await auth.signInWithEmailAndPassword(em,pw)}catch(x){m.textContent=human(x);$('#fbGo').disabled=false}};
+    $('#fbGo').disabled=true;try{await auth.signInWithEmailAndPassword(em,pw)}catch(x){if(x&&x.code==='auth/multi-factor-auth-required'&&x.resolver){codeScreen(x.resolver);return}m.textContent=human(x);$('#fbGo').disabled=false}};
   $('#fbGo').onclick=go;p.onkeydown=ev=>{if(ev.key==='Enter')go()};e.onkeydown=ev=>{if(ev.key==='Enter')p.focus()};
   $('#fbForgot').onclick=async()=>{const em=e.value.trim().toLowerCase();if(!em){m.textContent='Type your email first, then click Forgot password.';return}try{await auth.sendPasswordResetEmail(em);m.textContent='Sent — check your email for the reset link.'}catch(x){m.textContent=human(x)}}}
+/* second step: the six-digit code from the person's authenticator app (set up inside iSTRIVE). The authenticator part of the
+   Firebase library is only in its module build, so that one file is fetched when it is needed. */
+const AUTH_ESM='https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js';
+if(window.APP_LOADER)window.__LOADER_MFA=1;   /* tells the app that this sign-in page can ask for the code */
+function codeScreen(resolver){
+  const hint=(resolver.hints||[]).find(h=>h.factorId==='totp');
+  if(!hint){loginScreen('This login has a second step this page cannot do. Ask Max or Jennifer.');return}
+  say(card('Enter your code',`
+   <p class="fb-sub">Open your authenticator app and type the six-digit code it shows for iSTRIVE.</p>
+   <label>Code<input id="fbC" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="8" placeholder="123456" style="display:block;width:100%;box-sizing:border-box;font:inherit;font-size:20px;letter-spacing:.3em;padding:9px 10px;border:1px solid #d5dcd8;border-radius:8px;background:#fff;color:#16201d"></label>
+   <div class="fb-msg" id="fbMsg"></div>
+   <div class="fb-bar"><button class="fb-btn p" id="fbGo">Verify</button><button class="fb-lnk" id="fbBack">Back</button></div>
+   <p class="fb-sub" style="margin:12px 0 0;font-size:13px">New or lost phone? Ask Max or Jennifer to reset your sign-in.</p>`));
+  const c=$('#fbC'),m=$('#fbMsg');c.focus();
+  const go=async()=>{const code=c.value.replace(/\D/g,'');if(code.length!==6){m.textContent='Type the six digits.';return}
+    m.textContent='';$('#fbGo').disabled=true;
+    try{const lib=await import(AUTH_ESM);await resolver.resolveSignIn(lib.TotpMultiFactorGenerator.assertionForSignIn(hint.uid,code))}
+    catch(x){m.textContent=human(x);if($('#fbGo'))$('#fbGo').disabled=false;c.select()}};
+  $('#fbGo').onclick=go;c.onkeydown=ev=>{if(ev.key==='Enter')go()};$('#fbBack').onclick=()=>loginScreen()}
 function progress(title,sub){say(card(title,`<p class="fb-sub" id="fbProg">${esc(sub||'')}</p><div class="fb-track"><div class="fb-fill" id="fbFill"></div></div>`))}
 function setProg(t,f){const p=$('#fbProg');if(p)p.textContent=t;const b=$('#fbFill');if(b&&f!=null)b.style.width=Math.round(f*100)+'%'}
 
@@ -69,15 +88,26 @@ const BASE_IDS=['mapgz','v5data','omgz','v5media','bovlib','bovman','bovfonts','
 const PACK={man:null};
 async function manifest(){try{const url=await storage.ref('blocks/manifest.json').getDownloadURL();const r=await fetch(url);if(!r.ok)throw new Error(r.status);PACK.man=await r.json();return PACK.man}catch(e){if(e&&e.code==='storage/unauthorized'){const x=new Error('NOACCESS');x.code='NOACCESS';throw x}if(e&&e.code==='storage/object-not-found')return null;if(/404/.test(String(e.message)))return null;throw e}}
 const cacheName=()=>'istrive-pack-'+(PACK.man?PACK.man.ver:'0');
-async function blockText(id,onProg){const key='/blocks/'+PACK.man.ver+'/'+id;let cache=null;try{cache=await caches.open(cacheName())}catch{}
+/* add-on blocks (REA tables that arrived after go-live): kept beside the pack, never in place of a pack block; read only when asked for */
+const ADDON={man:null,p:null};
+const addon=()=>ADDON.p||(ADDON.p=(async()=>{try{const url=await storage.ref('blocks/addon.json').getDownloadURL();const r=await fetch(url,{cache:'no-store'});if(r.ok)ADDON.man=await r.json()}catch(e){}return ADDON.man})());
+async function blockText(id,onProg){let ver=PACK.man.ver;if(!PACK.man.ids.includes(id)){const a=await addon();if(!a||!a.ids.includes(id))throw new Error('block '+id+' is not uploaded');ver=a.ver}
+  const key='/blocks/'+ver+'/'+id;let cache=null;try{cache=await caches.open(cacheName())}catch{}
   if(cache){const hit=await cache.match(key);if(hit)return hit.text()}
-  const url=await storage.ref('blocks/'+PACK.man.ver+'/'+id+'.txt').getDownloadURL();const r=await fetch(url);if(!r.ok)throw new Error('block '+id+': HTTP '+r.status);
+  const url=await storage.ref('blocks/'+ver+'/'+id+'.txt').getDownloadURL();const r=await fetch(url);if(!r.ok)throw new Error('block '+id+': HTTP '+r.status);
   const total=+r.headers.get('content-length')||0;let text;
   if(onProg&&r.body){const rd=r.body.getReader();const parts=[];let got=0;while(true){const{done,value}=await rd.read();if(done)break;parts.push(value);got+=value.length;onProg(got,total)}const blob=new Blob(parts);text=await blob.text();if(cache)try{await cache.put(key,new Response(blob,{headers:{'content-type':'text/plain'}}))}catch(e){console.warn('cache',e)}}
   else{text=await r.text();if(cache)try{await cache.put(key,new Response(text,{headers:{'content-type':'text/plain'}}))}catch(e){console.warn('cache',e)}}
   return text}
 async function dropOldCaches(){try{for(const n of await caches.keys())if(n.startsWith('istrive-pack-')&&n!==cacheName())await caches.delete(n)}catch{}}
 window.BLOCKS={text:id=>blockText(id),ids:()=>PACK.man?PACK.man.ids:[]};
+/* upload an add-on file: only its own blocks (crmsu_NN, crmgrp) go up, into a folder of their own; the pack is not touched */
+async function uploadAddon(file,say){say=say||(()=>{});say('Reading '+file.name+'…');const txt=await file.text();const ver='add'+new Date().toISOString().replace(/[-:T]/g,'').slice(0,12);
+  const re=/<script type="text\/plain" id="(crmsu_\d\d|crmgrp)">/g;let m;const found=[];while((m=re.exec(txt))){const s=m.index+m[0].length;const e=txt.indexOf('<\/script>',s);if(e>s)found.push([m[1],s,e])}
+  if(found.length<2)throw new Error('That is not the REA add-on file');const dv=(/<meta name="istrive-addon" content="([^"]+)"/.exec(txt)||[])[1]||'';
+  let n=0;const ids=[];for(const[id,s,e]of found){n++;say(`Uploading ${n} of ${found.length}…`);await storage.ref('blocks/'+ver+'/'+id+'.txt').put(new Blob([txt.slice(s,e)],{type:'text/plain'}),{contentType:'text/plain',cacheControl:'public,max-age=31536000'});ids.push(id)}
+  const man={ver,ids,data:dv,at:new Date().toISOString(),from:file.name,by:(auth.currentUser&&auth.currentUser.email)||''};
+  await storage.ref('blocks/addon.json').put(new Blob([JSON.stringify(man)],{type:'application/json'}),{contentType:'application/json',cacheControl:'no-cache'});ADDON.man=man;ADDON.p=Promise.resolve(man);return man}
 /* read the data blocks out of a single-file iSTRIVE.html and upload them */
 async function uploadPack(file,say){say=say||(()=>{});say('Reading '+file.name+'…');const txt=await file.text();const ids=[];const ver=new Date().toISOString().replace(/[-:T]/g,'').slice(0,12);
   const re=/<script type="(?:text\/plain|application\/json|application\/octet-stream)" id="([a-z0-9_]+)">/g;let m;const found=[];
@@ -188,7 +218,7 @@ async function start(u){if(started)return;started=true;
     try{el.textContent=await blockText(id,(g,t)=>setProg(`Loading ${id} (${i}/${ids.length}) ${(g/1e6).toFixed(1)}${t?' / '+(t/1e6).toFixed(1):''} MB`,(i-1+(t?g/t:0))/ids.length))}
     catch(e){console.warn('block',id,e);setProg('Could not load '+id+' ('+(e.message||e.code)+')')}}
   setProg('Opening…',1);
-  window.FB={app,auth,db,storage,projectId:CFG.projectId,pack:man,allow,uploadPack,createLogin,resetLogin,human,fastLoad,cache:CACHE,restPull,installApp,appRef:APP_REF,appGen:window.__APP_GEN||'',appMeta:window.__APP_META||null,signOut:()=>auth.signOut().then(()=>location.reload()),ready:false};
+  window.FB={app,auth,db,storage,projectId:CFG.projectId,pack:man,allow,uploadPack,uploadAddon,addon,createLogin,resetLogin,human,mfaLib:()=>import(AUTH_ESM),fastLoad,cache:CACHE,restPull,installApp,appRef:APP_REF,appGen:window.__APP_GEN||'',appMeta:window.__APP_META||null,signOut:()=>auth.signOut().then(()=>location.reload()),ready:false};
   window.claude={use:async name=>{if(name==='db')return DB;if(name==='assets')return ASSETS;if(name==='user')return{me:async()=>({id:u.uid,email:u.email,name:u.displayName||u.email,isOwner:false})};throw new Error('no '+name)}};
   const src=document.getElementById('appsrc').textContent;document.getElementById('appsrc').remove();
   const s=document.createElement('script');s.textContent=src;document.body.appendChild(s);
