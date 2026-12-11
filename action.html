@@ -1,0 +1,41 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow"><title>iSTRIVE</title>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
+<script>window.FIREBASE_CONFIG={"apiKey": "AIzaSyDLNRraORjyJpy0xnWwc9cBjg7ur8T84-s", "authDomain": "istrive-fe270.firebaseapp.com", "projectId": "istrive-fe270"};</script>
+<style>
+body{margin:0;min-height:100vh;background:#17332c;color:#16201d;font:15px/1.5 "Titillium Web",system-ui,sans-serif;display:flex;align-items:center;justify-content:center}
+.card{background:#fff;border-radius:12px;padding:26px 28px;box-shadow:0 20px 60px rgba(0,0,0,.35);width:100%;max-width:460px;margin:16px;box-sizing:border-box}
+.logo{font-weight:700;letter-spacing:.12em;color:#1e5b4a;font-size:13px;margin-bottom:6px}
+h1{font-size:22px;margin:0 0 8px}p{margin:0 0 12px;color:#3c4a45}
+label{display:block;font-size:12px;font-weight:600;color:#5d6b66;margin:10px 0 4px}
+input{display:block;width:100%;box-sizing:border-box;font:inherit;padding:9px 10px;border:1px solid #d5dcd8;border-radius:8px}
+button{font:inherit;font-weight:600;padding:9px 16px;border-radius:8px;border:1px solid #1e5b4a;background:#1e5b4a;color:#fff;cursor:pointer;margin-top:14px}
+button.o{background:#fff;color:#b3412e;border-color:#b3412e}button:disabled{opacity:.6;cursor:default}
+.msg{min-height:18px;font-size:13px;color:#b3412e;margin-top:10px}a{color:#1e5b4a}
+</style></head><body><div class="card" id="card"><div class="logo">iSTRIVE</div><div id="body"><p>One moment…</p></div></div>
+<script>
+/* iSTRIVE: the page the links in Firebase's emails open (confirm email, reset password, undo two-step sign-in).
+   Nothing is done when the page opens: the person has to press the button. Mail filters that open every link in a message
+   to check it would otherwise confirm an email, or take two-step sign-in back off a login, without anyone asking. */
+(function(){'use strict';
+const $=s=>document.querySelector(s);const esc=v=>String(v==null?'':v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const show=h=>{$('#body').innerHTML=h};const APP='https://istrive2.github.io/app/';
+const q=new URLSearchParams(location.search);const mode=q.get('mode')||'',code=q.get('oobCode')||'';
+const why=e=>{const c=e&&e.code||'';return c==='auth/expired-action-code'?'This link has expired. Ask for a new one from iSTRIVE.':c==='auth/invalid-action-code'?'This link has already been used, or is not complete. Ask for a new one from iSTRIVE.':c==='auth/user-disabled'?'This login has been turned off.':c==='auth/weak-password'?'Use a longer password (8 or more characters).':c==='auth/network-request-failed'?'No connection. Try again.':(e&&e.message)||String(e)};
+let auth;try{firebase.initializeApp(window.FIREBASE_CONFIG);auth=firebase.auth()}catch(e){show('<h1>This page could not start</h1><p>'+esc(e.message)+'</p>');return}
+if(!code||!mode){show('<h1>Nothing to do here</h1><p>This page only works from a link in an iSTRIVE email.</p><p><a href="'+APP+'">Open iSTRIVE</a></p>');return}
+const press=(id,fn)=>{const b=$(id);b.onclick=async()=>{b.disabled=true;$('#msg').textContent='';try{await fn()}catch(e){$('#msg').textContent=why(e);b.disabled=false}}};
+if(mode==='verifyEmail'||mode==='verifyAndChangeEmail'||mode==='recoverEmail'){
+  show('<h1>Confirm your email</h1><p>Press the button to confirm this email address for your iSTRIVE login.</p><button id="go">Confirm my email</button><div class="msg" id="msg"></div>');
+  press('#go',async()=>{await auth.applyActionCode(code);show('<h1>Email confirmed</h1><p>Go back to iSTRIVE and press <b>I clicked it</b>.</p><p><a href="'+APP+'">Open iSTRIVE</a></p>')})}
+else if(mode==='resetPassword'){
+  show('<h1>Choose a new password</h1><p id="who">Checking the link…</p><div id="f" hidden><label>New password<input id="p1" type="password" autocomplete="new-password"></label><label>Again<input id="p2" type="password" autocomplete="new-password"></label><button id="go">Save the new password</button></div><div class="msg" id="msg"></div>');
+  auth.verifyPasswordResetCode(code).then(email=>{$('#who').innerHTML='For <b>'+esc(email)+'</b>.';$('#f').hidden=false;$('#p1').focus();
+    press('#go',async()=>{const a=$('#p1').value,b=$('#p2').value;if(a.length<8)throw {code:'auth/weak-password'};if(a!==b)throw new Error('The two passwords differ.');await auth.confirmPasswordReset(code,a);show('<h1>Password changed</h1><p>Sign in to iSTRIVE with the new password.</p><p><a href="'+APP+'">Open iSTRIVE</a></p>')})})
+   .catch(e=>{$('#who').textContent='';$('#msg').textContent=why(e)})}
+else if(mode==='revertSecondFactorAddition'){
+  show('<h1>Two-step sign-in was added to your login</h1><p>An authenticator app was added to your iSTRIVE login. <b>If you did that, close this page. There is nothing to do.</b></p><p>Only if it was <b>not</b> you: press the button to take it off again, then change your password and tell Max or Jennifer.</p><button id="go" class="o">It was not me: remove it</button><div class="msg" id="msg"></div>');
+  press('#go',async()=>{await auth.applyActionCode(code);show('<h1>Removed</h1><p>The authenticator app has been taken off your login. Change your password now: open iSTRIVE and use <b>Forgot password</b> on the sign-in page.</p><p><a href="'+APP+'">Open iSTRIVE</a></p>')})}
+else show('<h1>Nothing to do here</h1><p>This link is not one iSTRIVE uses.</p><p><a href="'+APP+'">Open iSTRIVE</a></p>');
+})();
+</script></body></html>
