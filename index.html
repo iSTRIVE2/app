@@ -74,7 +74,7 @@ function loginScreen(msg){
    <div class="fb-bar"><button class="fb-btn p" id="fbGo">Sign in</button><button class="fb-lnk" id="fbForgot">Forgot password</button></div>`));
   const e=$('#fbE'),p=$('#fbP'),m=$('#fbMsg');e.focus();
   const go=async()=>{m.textContent='';const em=e.value.trim().toLowerCase(),pw=p.value;if(!em||!pw){m.textContent='Enter your email and password.';return}
-    $('#fbGo').disabled=true;try{await tabOnly;mustSignIn=false;await auth.signInWithEmailAndPassword(em,pw)}catch(x){if(x&&x.code==='auth/multi-factor-auth-required'&&x.resolver){codeScreen(x.resolver);return}m.textContent=human(x);$('#fbGo').disabled=false}};
+    $('#fbGo').disabled=true;const stop=waitNote(m,'Signing in…');try{await tabOnly;mustSignIn=false;await auth.signInWithEmailAndPassword(em,pw);stop('Signed in…')}catch(x){if(x&&x.code==='auth/multi-factor-auth-required'&&x.resolver){stop('');codeScreen(x.resolver);return}stop(human(x));if($('#fbGo'))$('#fbGo').disabled=false}};
   $('#fbGo').onclick=go;p.onkeydown=ev=>{if(ev.key==='Enter')go()};e.onkeydown=ev=>{if(ev.key==='Enter')p.focus()};
   $('#fbForgot').onclick=async()=>{const em=e.value.trim().toLowerCase();if(!em){m.textContent='Type your email first, then click Forgot password.';return}try{await auth.sendPasswordResetEmail(em);m.textContent='Sent — check your email for the reset link.'}catch(x){m.textContent=human(x)}}}
 /* second step: the six-digit code from the person's authenticator app (set up inside iSTRIVE). The authenticator part of the
@@ -102,7 +102,7 @@ function codeScreen(resolver){
    (the same login), and that is the session from then on; a session that is already a phone sign-in is not asked again. */
 if(window.APP_LOADER)window.__LOADER_SMS=1;   /* tells the app that this sign-in page can ask for the texted code */
 const phoneOf=u=>{const p=(u.providerData||[]).find(x=>x&&x.providerId==='phone');return p?(p.phoneNumber||u.phoneNumber||''):''};
-async function smsNeeded(u){const ph=phoneOf(u);if(!ph)return'';const r=await u.getIdTokenResult();return r&&r.signInProvider==='phone'?'':ph}
+async function smsNeeded(u){const ph=phoneOf(u);if(!ph||window.__SMS_OK===u.uid)return'';const r=await u.getIdTokenResult();return r&&r.signInProvider==='phone'?'':ph}
 function smsWhy(e){const c=e&&e.code||'';return({'auth/invalid-verification-code':'That code is not right. Check the text message and try again.','auth/missing-verification-code':'Type the six-digit code.','auth/code-expired':'That code has expired. Press Send a new code.','auth/too-many-requests':'Too many tries. Wait a few minutes and try again.','auth/quota-exceeded':'Too many texts were sent. Wait a few minutes and try again.','auth/captcha-check-failed':'The security check did not pass. Press Send a new code.','auth/operation-not-allowed':'Texting is switched off in Firebase. Ask Max or Jennifer.','auth/unauthorized-domain':'This address is not on Firebase\'s list. Ask Max or Jennifer.','auth/invalid-phone-number':'The mobile number on this login is not valid. Ask Max or Jennifer to reset your sign-in.'}[c])||human(e)}
 function smsScreen(u,phone){const tail=String(phone).slice(-4);
   say(card('Enter the code we texted you',`
@@ -114,13 +114,20 @@ function smsScreen(u,phone){const tail=String(phone).slice(-4);
   const c=$('#fbC'),m=$('#fbMsg');let conf=null,busy=false;
   const send=async()=>{if(busy)return;busy=true;conf=null;m.textContent='';$('#fbGo').disabled=true;const host=$('#fbRc');host.innerHTML='';const box=document.createElement('div');host.appendChild(box);const v=new firebase.auth.RecaptchaVerifier(box,{size:'invisible'});
     try{/* the time of the password step, for the database rules that will check both steps */
-      try{await db.doc('gate/'+u.uid).set({t:firebase.firestore.FieldValue.serverTimestamp()})}catch(e){console.warn('gate',e)}
+      try{db.doc('gate/'+u.uid).set({t:firebase.firestore.FieldValue.serverTimestamp()}).catch(e=>console.warn('gate',e))}catch(e){console.warn('gate',e)}   /* not waited for */
       await tabOnly;conf=await auth.signInWithPhoneNumber(phone,v);if($('#fbSub'))$('#fbSub').textContent='We texted a six-digit code to your mobile ending in '+tail+'.';if($('#fbGo'))$('#fbGo').disabled=false;c.focus()}
     catch(e){if($('#fbSub'))$('#fbSub').textContent='The text could not be sent.';m.textContent=smsWhy(e)}
     finally{busy=false;try{v.clear()}catch(e){}}};
-  const go=async()=>{const code=c.value.replace(/\D/g,'');if(!conf){m.textContent='Wait for the text, or press Send a new code.';return}if(code.length!==6){m.textContent='Type the six digits.';return}
-    m.textContent='';$('#fbGo').disabled=true;try{await conf.confirm(code)}catch(e){m.textContent=smsWhy(e);if($('#fbGo'))$('#fbGo').disabled=false;c.select()}};
+  let checking=false;
+  const go=async()=>{if(checking||started)return;const code=c.value.replace(/\D/g,'');if(!conf){m.textContent='Wait for the text, or press Send a new code.';return}if(code.length!==6){m.textContent='Type the six digits.';return}
+    checking=true;try{await check(code)}finally{checking=false}};
+  const check=async code=>{$('#fbGo').disabled=true;const stop=waitNote(m,'Checking the code…');let ok=false;try{await conf.confirm(code);ok=true}catch(e){stop(smsWhy(e));if($('#fbGo'))$('#fbGo').disabled=false;c.select()}
+    /* Firebase announces a sign-in only when the person changes. Password then phone is the same person, so nothing is
+       announced after the code: the page goes on from here. */
+    if(ok){stop('Code accepted. Opening iSTRIVE…');conf=null;if(auth.currentUser){window.__SMS_OK=auth.currentUser.uid;start(auth.currentUser)}else loginScreen('Please sign in again.')}};
   $('#fbGo').onclick=go;c.onkeydown=ev=>{if(ev.key==='Enter')go()};$('#fbAgain').onclick=send;$('#fbOut').onclick=()=>auth.signOut();send()}
+/* a line that says what the page is waiting for, and after eight seconds that the connection is slow (so a slow answer does not look like a dead button) */
+function waitNote(el,text){let on=true;const say1=t=>{if(el&&el.isConnected)el.textContent=t};say1(text);const t=setTimeout(()=>{if(on)say1(text+' Still waiting: the connection to Google is slow right now.')},8000);return last=>{on=false;clearTimeout(t);say1(last||'')}}
 function progress(title,sub){say(card(title,`<p class="fb-sub" id="fbProg">${esc(sub||'')}</p><div class="fb-track"><div class="fb-fill" id="fbFill"></div></div>`))}
 function setProg(t,f){const p=$('#fbProg');if(p)p.textContent=t;const b=$('#fbFill');if(b&&f!=null)b.style.width=Math.round(f*100)+'%'}
 
@@ -224,8 +231,10 @@ async function fastLoad(root,env,cols,data,say,clean){const errs=[];say=say||(()
 const APP_REF=()=>storage.ref('app/current.html');
 async function installApp(file,say){say=say||(()=>{});const txt=await file.text();if(!/id="appsrc"/.test(txt)||!/FIREBASE_CONFIG/.test(txt))throw new Error('That is not an iSTRIVE app file (expected the hosted build with the app inside).');
   const blob=new Blob([txt],{type:'text/html'});const meta={contentType:'text/html; charset=utf-8',cacheControl:'no-cache, max-age=0',customMetadata:{name:file.name,by:(auth.currentUser&&auth.currentUser.email)||'',at:new Date().toISOString()}};
-  const stamp=new Date().toISOString().replace(/[:.]/g,'-');say('Keeping a copy of the previous version…');try{await storage.ref('app/history/'+stamp+'.html').put(blob,meta)}catch(e){console.warn('history',e)}
+  const stamp=new Date().toISOString().replace(/[:.]/g,'-');
   say('Installing…');await new Promise((res,rej)=>{const t=APP_REF().put(blob,meta);t.on('state_changed',sn=>say(`Installing… ${(sn.bytesTransferred/1e6).toFixed(1)} / ${(sn.totalBytes/1e6).toFixed(1)} MB`),rej,res)});
+  /* the dated copy for the history is sent after the install is done, without making anyone wait for it */
+  storage.ref('app/history/'+stamp+'.html').put(blob,meta).catch(e=>console.warn('history',e));
   try{const c=await caches.open('istrive-app');for(const k of await c.keys())await c.delete(k)}catch{}return true}
 function installScreen(u,msg){say(card('Install iSTRIVE',`<p>Signed in as <b>${esc(u.email)}</b>. No iSTRIVE app file is installed yet. Pick the <b>index.html</b> (or iSTRIVE-app.html) build and it goes live for everyone at this same address.</p>
    <div class="fb-bar"><label class="fb-btn p">Choose app file<input type="file" accept=".html" id="fbAppPick" hidden></label><button class="fb-lnk" id="fbOut">Sign out</button></div><div class="fb-msg" id="fbMsg">${esc(msg||'')}</div>`));
